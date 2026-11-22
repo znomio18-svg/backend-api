@@ -104,6 +104,14 @@ export class CreateOrderDto {
   paymentMethod?: 'QPAY' | 'BANK_TRANSFER';
 }
 
+export class ConfirmBankTransferDto {
+  /** Chatbot admin who checked the bank (for the log) */
+  @IsString()
+  @IsOptional()
+  @MaxLength(200)
+  adminId?: string;
+}
+
 export class AdminAlertDto {
   @IsString()
   @MaxLength(200)

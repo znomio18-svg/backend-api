@@ -22,6 +22,7 @@ import { AdminSettingsService } from '../admin/admin-settings.service';
 import { WatchAccessService } from '../watch-access/watch-access.service';
 import {
   AdminAlertDto,
+  ConfirmBankTransferDto,
   CreateOrderDto,
   IssueWatchLinkDto,
   ResolveUserDto,
@@ -474,6 +475,14 @@ export class ChatbotIntegrationService {
     }
 
     return { changed: current.status !== before, before, ...(await this.serializeOrder(current, false)) };
+  }
+
+  /** Confirm the customer's own pending BANK_TRANSFER payment (checks method/status). */
+  async confirmBankTransfer(userId: string, paymentId: string, dto: ConfirmBankTransferDto) {
+    const payment = await this.findUserPayment(userId, paymentId);
+    this.logger.log(`Chatbot admin ${dto.adminId ?? 'unknown'} confirms bank transfer ${payment.id}`);
+    const confirmed = await this.paymentsService.confirmBankTransferPayment(payment.id);
+    return this.serializeOrder(confirmed, false);
   }
 
   // ============ Library & watch links ============

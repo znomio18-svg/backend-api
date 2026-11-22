@@ -4,6 +4,7 @@ import { ChatbotIntegrationService } from './chatbot-integration.service';
 import { InternalApiKeyGuard } from './internal-api-key.guard';
 import {
   AdminAlertDto,
+  ConfirmBankTransferDto,
   CreateOrderDto,
   IssueWatchLinkDto,
   ResolveUserDto,
@@ -77,6 +78,19 @@ export class ChatbotIntegrationController {
   @Post('users/:userId/payments/:paymentId/recheck')
   recheck(@Param('userId') userId: string, @Param('paymentId') paymentId: string) {
     return this.service.recheckPayment(userId, paymentId);
+  }
+
+  /**
+   * Bank transfer the chatbot admin checked against the bank. The chatbot
+   * verifies the admin's own login; this backend's admin JWT secret differs.
+   */
+  @Post('users/:userId/payments/:paymentId/confirm-bank')
+  confirmBank(
+    @Param('userId') userId: string,
+    @Param('paymentId') paymentId: string,
+    @Body() dto: ConfirmBankTransferDto,
+  ) {
+    return this.service.confirmBankTransfer(userId, paymentId, dto);
   }
 
   @Get('users/:userId/rentals')
