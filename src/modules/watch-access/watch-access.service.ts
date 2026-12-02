@@ -8,6 +8,7 @@ import { ConfigService } from '@nestjs/config';
 import * as crypto from 'crypto';
 import { PrismaService } from '../../config/prisma.service';
 import { BunnyService } from '../movies/bunny.service';
+import { PlaybackService } from '../movies/playback.service';
 
 /** Every watch token starts with this, so /watch/:param can tell it from a movie id. */
 export const WATCH_TOKEN_PREFIX = 'wt_';
@@ -17,6 +18,9 @@ export const WATCH_TOKEN_PREFIX = 'wt_';
  * been forwarded around — the owner can always ask the chatbot for a new one.
  */
 const PURCHASE_LINK_TTL_MS = 30 * 24 * 3600 * 1000;
+
+/** The Kinescope DRM token outlives long or paused sessions; each page load mints a new one. */
+const STREAM_URL_TTL_SECONDS = 6 * 3600;
 
 export interface IssuedWatchLink {
   token: string;
@@ -51,6 +55,7 @@ export class WatchAccessService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly bunnyService: BunnyService,
+    private readonly playback: PlaybackService,
     private readonly configService: ConfigService,
   ) {}
 
@@ -116,8 +121,8 @@ export class WatchAccessService {
       .update({ where: { id: watchToken.id }, data: { lastUsedAt: now, useCount: { increment: 1 } } })
       .catch((e) => this.logger.warn(`Failed to record watch token use: ${e?.message}`));
 
-    // Same player URL the logged-in /movies/:id/stream endpoint returns
-    const embedUrl = this.bunnyService.getEmbedUrl(movie.videoId);
+    // Same player URLs the logged-in /movies/:id/stream endpoint returns
+    const playback = this.playback.forVideo(movie, STREAM_URL_TTL_SECONDS);
     return {
       kind: 'PURCHASE' as const,
       access: {
@@ -130,8 +135,8 @@ export class WatchAccessService {
         ...movie,
         thumbnailUrl: this.bunnyService.resolveImageUrl(movie.thumbnailUrl),
       },
-      streamUrl: embedUrl,
-      embedUrl,
+      streamUrl: playback.streamUrl,
+      embedUrl: playback.embedUrl,
     };
   }
 }

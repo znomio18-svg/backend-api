@@ -8,6 +8,7 @@ import { AdminAuditService } from './admin-audit.service';
 import { AdminAuditInterceptor } from './admin-audit.interceptor';
 import { AdminFeaturesService } from './admin-features.service';
 import { BankReconcileService } from './bank-reconcile.service';
+import { KinescopeAdminController } from './kinescope-admin.controller';
 import { MoviesModule } from '../movies/movies.module';
 import { PaymentsModule } from '../payments/payments.module';
 import { UsersModule } from '../users/users.module';
@@ -26,7 +27,7 @@ import { SubtitlesModule } from '../subtitles/subtitles.module';
     SubtitlesModule,
     forwardRef(() => AuthModule),
   ],
-  controllers: [AdminController, AppConfigController],
+  controllers: [AdminController, AppConfigController, KinescopeAdminController],
   providers: [
     AdminService,
     BankAccountsService,

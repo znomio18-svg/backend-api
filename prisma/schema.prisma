@@ -99,7 +99,9 @@ model Movie {
   description     String
   thumbnailUrl    String
   trailerVideoId  String?   // Bunny CDN trailer library video ID
-  videoId         String    // Bunny CDN movie library video ID
+  videoId         String    // Bunny movie library video ID: the mobile app's player (and the web fallback)
+  kinescopeVideoId String?  // Kinescope copy in the DRM project, for the web
+  kinescopeReady  Boolean   @default(false) // Copy finished processing: only then does the web switch to it
   duration        Int       // in seconds
   releaseYear     Int
   rating          Float     @default(0)
@@ -118,6 +120,7 @@ model Movie {
   @@index([isFeatured])
   @@index([isPublished])
   @@index([category])
+  @@index([kinescopeVideoId])
   @@map("movies")
 }
 

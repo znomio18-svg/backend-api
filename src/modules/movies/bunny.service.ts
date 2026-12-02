@@ -3,6 +3,22 @@ import { ConfigService } from '@nestjs/config';
 import * as crypto from 'crypto';
 import axios from 'axios';
 
+/** The fields of a Bunny Stream video object we read. */
+export interface BunnyVideo {
+  guid: string;
+  title: string;
+  /** 0 created, 1 uploaded, 2 processing, 3 transcoding, 4 finished, 5 error, 6 upload failed, 7+ finished variants */
+  status: number;
+  hasOriginal?: boolean;
+  hasMP4Fallback?: boolean;
+  /** e.g. "360p,480p,720p,1080p" */
+  availableResolutions?: string;
+  captions?: { srclang?: string; label?: string }[];
+}
+
+/** Thrown when the movie library's Stream API key (BUNNY_STREAM_API_KEY) is missing. */
+export class StreamApiKeyMissingError extends Error {}
+
 @Injectable()
 export class BunnyService {
   private readonly logger = new Logger(BunnyService.name);
@@ -91,6 +107,63 @@ export class BunnyService {
   /** Movie (protected) Stream library id. */
   getLibraryId(): string {
     return this.libraryId;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Movie library Stream API (BUNNY_STREAM_API_KEY): read by the Kinescope copy
+  // ---------------------------------------------------------------------------
+
+  private streamHeaders() {
+    const key = this.configService.get<string>('BUNNY_STREAM_API_KEY') || '';
+    if (!key || !this.libraryId) {
+      throw new StreamApiKeyMissingError('BUNNY_STREAM_API_KEY is not configured');
+    }
+    return { AccessKey: key, accept: 'application/json' };
+  }
+
+  async getVideo(videoId: string): Promise<BunnyVideo> {
+    const { data } = await axios.get<BunnyVideo>(
+      `https://video.bunnycdn.com/library/${this.libraryId}/videos/${encodeURIComponent(videoId)}`,
+      { headers: this.streamHeaders(), timeout: 15000 },
+    );
+    return data;
+  }
+
+  /** Caption tracks of a movie-library video (from the video object). */
+  async listCaptions(videoId: string): Promise<{ srclang: string; label: string }[]> {
+    const video = await this.getVideo(videoId);
+    return (video.captions ?? [])
+      .filter((c) => c?.srclang)
+      .map((c) => ({ srclang: String(c.srclang), label: c.label ? String(c.label) : String(c.srclang) }));
+  }
+
+  /** WebVTT text of one caption track of a movie-library video. */
+  async getCaptionText(videoId: string, srclang: string): Promise<string> {
+    const { data } = await axios.get<string>(
+      this.generateSignedFileUrl(videoId, `captions/${srclang}.vtt`, 600),
+      { responseType: 'text', timeout: 15000 },
+    );
+    return data;
+  }
+
+  /**
+   * A signed, downloadable file of a movie-library video, for another host
+   * (Kinescope) to import: the uploaded original when Bunny kept it,
+   * otherwise the largest MP4 fallback rendition. Null when neither exists.
+   */
+  getCopySourceUrl(video: BunnyVideo, expiresInSeconds: number): string | null {
+    let file: string | null = null;
+    if (video.hasOriginal) {
+      file = 'original';
+    } else if (video.hasMP4Fallback) {
+      const heights = (video.availableResolutions || '')
+        .split(',')
+        .map((r) => parseInt(r, 10))
+        .filter((h) => h > 0);
+      if (heights.length) file = `play_${Math.max(...heights)}p.mp4`;
+    }
+    if (!file) return null;
+    return this.generateSignedFileUrl(video.guid, file, expiresInSeconds);
   }
 
   getEmbedUrl(videoId: string): string {

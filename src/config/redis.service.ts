@@ -98,6 +98,18 @@ export class RedisService implements OnModuleDestroy {
     }
   }
 
+  /**
+   * SET NX EX: true only for the caller that created the key (a short-lived
+   * lock). False when Redis is unavailable, so a lock never opens by accident.
+   */
+  async setIfAbsent(key: string, value: string, ttlSeconds: number): Promise<boolean> {
+    try {
+      return (await this.client.set(key, value, 'EX', ttlSeconds, 'NX')) === 'OK';
+    } catch {
+      return false;
+    }
+  }
+
   async setJson<T>(key: string, value: T, ttl?: number): Promise<void> {
     await this.set(key, JSON.stringify(value), ttl);
   }

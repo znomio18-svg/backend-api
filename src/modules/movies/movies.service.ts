@@ -2,6 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../config/prisma.service';
 import { RedisService } from '../../config/redis.service';
 import { BunnyService } from './bunny.service';
+import { PlaybackService, PlaybackUrls } from './playback.service';
 import { Movie, MovieCategory, Prisma } from '@prisma/client';
 
 export interface CreateMovieDto {
@@ -39,6 +40,7 @@ export class MoviesService {
     private prisma: PrismaService,
     private redis: RedisService,
     private bunnyService: BunnyService,
+    private playback: PlaybackService,
   ) {}
 
   async create(data: CreateMovieDto): Promise<Movie> {
@@ -131,9 +133,16 @@ export class MoviesService {
   }
 
   async update(id: string, data: UpdateMovieDto): Promise<Movie> {
+    // A new Bunny video makes the Kinescope copy stale: drop the link so the
+    // web falls back to Bunny until the new video is copied again.
+    let clearKinescope = false;
+    if (data.videoId !== undefined) {
+      const current = await this.prisma.movie.findUnique({ where: { id }, select: { videoId: true } });
+      clearKinescope = !!current && current.videoId !== data.videoId;
+    }
     const movie = await this.prisma.movie.update({
       where: { id },
-      data,
+      data: clearKinescope ? { ...data, kinescopeVideoId: null, kinescopeReady: false } : data,
     });
 
     await this.redis.del(`movie:${id}`);
@@ -151,12 +160,12 @@ export class MoviesService {
     await this.redis.flushPattern('movies:*');
   }
 
-  async getMovieWithStreamUrl(
-    movieId: string,
-  ): Promise<Movie & { streamUrl: string }> {
+  async getMovieWithStreamUrl(movieId: string): Promise<Movie & PlaybackUrls> {
     const movie = await this.findOne(movieId);
-    const streamUrl = this.bunnyService.getEmbedUrl(movie.videoId);
-    return { ...movie, streamUrl };
+    // streamUrl: Bunny iframe for the app's WebView. embedUrl: the web's
+    // iframe (Kinescope DRM copy when there is one, else Bunny). 6h DRM
+    // token so long or paused sessions keep playing.
+    return { ...movie, ...this.playback.forVideo(movie, 6 * 3600) };
   }
 
   async incrementViewCount(id: string): Promise<void> {

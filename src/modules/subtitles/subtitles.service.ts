@@ -10,8 +10,10 @@ import {
 import { ConfigService } from '@nestjs/config';
 import axios, { AxiosError } from 'axios';
 import { randomUUID } from 'crypto';
+import { PrismaService } from '../../config/prisma.service';
 import { RedisService } from '../../config/redis.service';
 import { BunnyService } from '../movies/bunny.service';
+import { KinescopeNotConfiguredError, KinescopeService } from '../movies/kinescope.service';
 import { MoviesService } from '../movies/movies.service';
 import { SubtitleFormatError, convertToWebVtt, parseSubtitles, toWebVtt, MAX_SUBTITLE_BYTES } from './subtitle-format';
 import { FatalTranslateError, MAX_TRANSLATE_CUES, TranslateBatchFn, translateCues } from './subtitle-translate';
@@ -60,6 +62,8 @@ export class SubtitlesService {
     private readonly bunny: BunnyService,
     private readonly movies: MoviesService,
     private readonly redis: RedisService,
+    private readonly prisma: PrismaService,
+    private readonly kinescope: KinescopeService,
   ) {
     this.streamApiKey = config.get<string>('BUNNY_STREAM_API_KEY') || '';
     this.anthropicKey = config.get<string>('ANTHROPIC_API_KEY') || '';
@@ -97,6 +101,37 @@ export class SubtitlesService {
       throw new NotFoundException('Bunny дээр энэ видео олдсонгүй. Киноны Video ID зөв эсэхийг шалгана уу.');
     }
     throw new BadGatewayException(`Bunny Stream-тэй холбогдоход алдаа гарлаа (${status ?? 'сүлжээ'}). Хэсэг хугацааны дараа дахин оролдоно уу.`);
+  }
+
+  // ------------------------------------------------- Kinescope copy (web DRM)
+
+  /** The movie's Kinescope copy, read past the movie cache (a copy may be minutes old). */
+  private async kinescopeIdFor(movieId: string): Promise<string | null> {
+    const movie = await this.prisma.movie.findUnique({ where: { id: movieId }, select: { kinescopeVideoId: true } });
+    return movie?.kinescopeVideoId ?? null;
+  }
+
+  /**
+   * Bunny holds the tracks the admin manages; the Kinescope copy mirrors them
+   * so the web's DRM player shows the same subtitles.
+   */
+  private async mirrorToKinescope(movieId: string, action: string, fn: (kinescopeVideoId: string) => Promise<void>) {
+    const kinescopeVideoId = await this.kinescopeIdFor(movieId);
+    if (!kinescopeVideoId) return;
+    try {
+      await fn(kinescopeVideoId);
+    } catch (err) {
+      if (err instanceof KinescopeNotConfiguredError) {
+        throw new ServiceUnavailableException(
+          'Bunny дээр хадгалагдсан ч Kinescope API token тохируулаагүй (KINESCOPE_API_TOKEN) тул web-ийн DRM хуулбарт ороогүй. Системийн админд хандана уу.',
+        );
+      }
+      const status = (err as AxiosError)?.response?.status;
+      this.logger.warn(`Kinescope subtitles ${action} failed for ${kinescopeVideoId}: ${status ?? ''} ${(err as Error)?.message ?? err}`);
+      throw new BadGatewayException(
+        `Bunny дээр хадгалагдсан ч web-ийн DRM хуулбар (Kinescope) руу хуулж чадсангүй (${status ?? 'сүлжээ'}). Дахин оролдоно уу.`,
+      );
+    }
   }
 
   async list(movieId: string): Promise<{ items: SubtitleItem[] }> {
@@ -142,6 +177,7 @@ export class SubtitlesService {
     } catch (err) {
       this.bunnyError(err, 'upload');
     }
+    await this.mirrorToKinescope(movieId, 'upload', (id) => this.kinescope.uploadSubtitle(id, lang, label, vtt));
     return this.list(movieId);
   }
 
@@ -157,6 +193,7 @@ export class SubtitlesService {
       // Already gone → treat as success
       if ((err as AxiosError)?.response?.status !== 404) this.bunnyError(err, 'delete');
     }
+    await this.mirrorToKinescope(movieId, 'delete', (id) => this.kinescope.deleteSubtitle(id, srclang.toLowerCase()));
     return this.list(movieId);
   }
 

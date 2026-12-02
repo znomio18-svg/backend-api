@@ -44,7 +44,7 @@ npm run docker:down        # Stop all containers
 
 **Module layout** (`src/modules/`):
 - `auth` — Facebook OAuth strategy, JWT strategy, admin login, `/auth/me`
-- `movies` — Catalog browsing (public), featured movies, streaming URLs via Bunny CDN (requires subscription)
+- `movies` — Catalog browsing (public), featured movies, streaming URLs (requires subscription). Every title keeps its Bunny video (`videoId`), which the mobile app plays in its WebView, and may have a Kinescope copy in the DRM project (`kinescopeVideoId`, `kinescopeReady`) for the web. `PlaybackService.forVideo()` is the only place that builds `{ streamUrl, embedUrl, drm }` for both `/movies/:id/stream` and `/watch/:token`: `streamUrl` is always the Bunny iframe (the app reads it), `embedUrl` is the Kinescope DRM iframe once the copy finished processing, else the Bunny iframe (the web reads it). `/admin/kinescope/*` (controller in `admin`, audit-logged) copies titles by Kinescope URL import of the signed Bunny original (`KinescopeCopyService`, one movie per request; re-running re-syncs subtitles). With `KINESCOPE_AUTO_COPY=true` the worker (`KinescopeCopyScheduler`, every 10 min) copies titles whose Bunny video finished encoding (10 per run, most watched first; failures skipped 24h via Redis `kinescope:copy-failed:*`) and marks finished copies ready when a webhook was missed. Changing a movie's `videoId` clears its stale `kinescopeVideoId`. `POST /api/kinescope/webhook` (`media.update.status`) marks copies ready; `POST /api/kinescope/drm-auth` is Kinescope's DRM authorization backend and answers 200 only for an unexpired HMAC `drmauthtoken` minted for that video. Admin subtitle uploads/deletes are mirrored to the Kinescope copy. Trailers are Bunny only
 - `payments` — QPay integration, bank transfer flow, webhook handling (signature verification), scheduled reconciliation with exponential backoff
 - `subscriptions` — Plan management, user subscription lifecycle, scheduled expiration
 - `admin` — Dashboard stats, revenue reports, movie CRUD, featured toggle, payment confirmation/rejection, bank account & settings management
@@ -92,3 +92,10 @@ Prisma with PostgreSQL. Schema at `prisma/schema.prisma`. Key models: `User` (fa
 - `BUNNY_STREAM_API_KEY` — Bunny Stream **library API key** (Stream → library → API; not the CDN token key in `BUNNY_API_KEY`). Needed for admin subtitle routes (`/api/admin/movies/:id/subtitles`); 503 when missing.
 - `ANTHROPIC_API_KEY` — enables AI subtitle translation (`/api/admin/subtitles/translate`); 503 when missing.
 - `SUBTITLE_TRANSLATE_MODEL` — Claude model for translation (default `claude-sonnet-5-5`).
+
+## Environment Variables (Optional — Kinescope web DRM)
+
+- `KINESCOPE_API_TOKEN`, `KINESCOPE_PARENT_ID` — Kinescope API token (Settings → API) and the project/folder in the encrypted (DRM) project that copies are imported into. Unset = copying is refused and the web keeps playing Bunny.
+- `KINESCOPE_AUTO_COPY` — `true` on the worker turns on the automatic copy job. The worker then also needs `KINESCOPE_API_TOKEN`, `KINESCOPE_PARENT_ID`, `BUNNY_LIBRARY_ID`, `BUNNY_STREAM_API_KEY`, `BUNNY_API_KEY` and `BUNNY_CDN_HOSTNAME`.
+- `KINESCOPE_DRM_TOKEN_SECRET` — HMAC secret for the `drmauthtoken` on Kinescope embed URLs (API only). Unset = embed URLs carry no token, so with DRM + strict auth nothing plays.
+- `KINESCOPE_DRM_AUTH_USER`, `KINESCOPE_DRM_AUTH_PASSWORD` — optional Basic credentials registered with Kinescope's `PUT /v1/drm/auth/{project}` and the webhook; when set, `/api/kinescope/drm-auth` and `/api/kinescope/webhook` reject calls without them.
