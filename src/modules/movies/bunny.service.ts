@@ -148,20 +148,23 @@ export class BunnyService {
 
   /**
    * A signed, downloadable file of a movie-library video, for another host
-   * (Kinescope) to import: the uploaded original when Bunny kept it,
-   * otherwise the largest MP4 fallback rendition. Null when neither exists.
+   * (Kinescope) to import: the largest MP4 fallback rendition, otherwise the
+   * uploaded original. Null when neither exists.
+   *
+   * MP4 first: this library's CDN refuses `original` to requests without a
+   * Referer (Kinescope's importer sends none) while serving the MP4s, and the
+   * MP4 is about half the size, so the copy costs half the Bunny traffic.
    */
   getCopySourceUrl(video: BunnyVideo, expiresInSeconds: number): string | null {
     let file: string | null = null;
-    if (video.hasOriginal) {
-      file = 'original';
-    } else if (video.hasMP4Fallback) {
+    if (video.hasMP4Fallback) {
       const heights = (video.availableResolutions || '')
         .split(',')
         .map((r) => parseInt(r, 10))
         .filter((h) => h > 0);
       if (heights.length) file = `play_${Math.max(...heights)}p.mp4`;
     }
+    if (!file && video.hasOriginal) file = 'original';
     if (!file) return null;
     return this.generateSignedFileUrl(video.guid, file, expiresInSeconds);
   }
