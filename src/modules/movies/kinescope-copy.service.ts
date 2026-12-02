@@ -6,6 +6,7 @@ import {
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import axios from 'axios';
 import { PrismaService } from '../../config/prisma.service';
 import { RedisService } from '../../config/redis.service';
 import { BunnyService, BunnyVideo, StreamApiKeyMissingError } from './bunny.service';
@@ -22,6 +23,8 @@ export class BunnyNotReadyError extends BadRequestException {
 const SOURCE_URL_TTL_SECONDS = 48 * 3600;
 /** Holds one copy at a time per movie, so a double click can't import twice. */
 const COPY_LOCK_SECONDS = 120;
+/** Kinescope states of an import that will never finish: the copy is discarded and made again. */
+export const FAILED_COPY_STATUSES = new Set(['error', 'aborted']);
 
 export interface KinescopeCopyResult {
   movieId: string;
@@ -81,12 +84,17 @@ export class KinescopeCopyService {
       // Read under the lock: the admin panel and the worker may race on a movie
       const movie = await this.prisma.movie.findUnique({
         where: { id: movieId },
-        select: { id: true, title: true, videoId: true, kinescopeVideoId: true },
+        select: { id: true, title: true, videoId: true, kinescopeVideoId: true, kinescopeReady: true },
       });
       if (!movie) throw new NotFoundException('Кино олдсонгүй.');
       if (!movie.videoId) throw new BadRequestException('Энэ кинонд Bunny видео алга.');
 
       let kinescopeVideoId = movie.kinescopeVideoId;
+      // A copy whose import failed is made again rather than kept forever
+      if (kinescopeVideoId && !movie.kinescopeReady && (await this.copyFailed(kinescopeVideoId))) {
+        await this.discardFailedCopy(movie.id, kinescopeVideoId);
+        kinescopeVideoId = null;
+      }
       const created = !kinescopeVideoId;
 
       if (!kinescopeVideoId) {
@@ -120,9 +128,38 @@ export class KinescopeCopyService {
     });
     if (!movie?.kinescopeVideoId) return { kinescopeVideoId: null, status: null, ready: false };
     const video = await this.kinescope.getVideo(movie.kinescopeVideoId);
+    if (!movie.kinescopeReady && FAILED_COPY_STATUSES.has(video.status)) {
+      // The admin row goes back to its copy button
+      await this.discardFailedCopy(movieId, movie.kinescopeVideoId);
+      return { kinescopeVideoId: null, status: video.status, ready: false };
+    }
     let ready = movie.kinescopeReady;
     if (video.status === 'done' && !ready) ready = await this.markReady(movie.kinescopeVideoId);
     return { kinescopeVideoId: movie.kinescopeVideoId, status: video.status, progress: video.progress ?? null, ready };
+  }
+
+  /** True when Kinescope gave up on the import, or the video no longer exists there. */
+  private async copyFailed(kinescopeVideoId: string): Promise<boolean> {
+    try {
+      return FAILED_COPY_STATUSES.has((await this.kinescope.getVideo(kinescopeVideoId)).status);
+    } catch (e) {
+      if (axios.isAxiosError(e) && e.response?.status === 404) return true;
+      throw e;
+    }
+  }
+
+  /**
+   * Drop a copy Kinescope failed to import (e.g. Bunny refused the download):
+   * delete it there and unlink it, so the title counts as not copied again.
+   */
+  async discardFailedCopy(movieId: string, kinescopeVideoId: string): Promise<void> {
+    await this.kinescope.deleteVideo(kinescopeVideoId);
+    await this.prisma.movie.updateMany({
+      where: { id: movieId, kinescopeVideoId },
+      data: { kinescopeVideoId: null, kinescopeReady: false },
+    });
+    await this.redis.del(`movie:${movieId}`);
+    this.logger.warn(`Discarded failed Kinescope copy ${kinescopeVideoId} of movie ${movieId}`);
   }
 
   /** Copies Kinescope still processes: the scheduler's fallback for missed webhooks. */

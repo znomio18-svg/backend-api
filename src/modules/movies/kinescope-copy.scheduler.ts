@@ -3,14 +3,17 @@ import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
 import { RedisService } from '../../config/redis.service';
 import { KinescopeService } from './kinescope.service';
-import { BunnyNotReadyError, KinescopeCopyService } from './kinescope-copy.service';
+import { BunnyNotReadyError, FAILED_COPY_STATUSES, KinescopeCopyService } from './kinescope-copy.service';
 
 const RUN_LOCK_KEY = 'kinescope:auto-copy:lock';
 const RUN_LOCK_SECONDS = 9 * 60;
 /** Titles sent to Kinescope per run (every 10 min). */
 const COPIES_PER_RUN = 10;
-/** Copies checked per run for a missed "done" webhook. */
-const READY_CHECKS_PER_RUN = 30;
+/** Copies checked per run for a missed "done" webhook or a failed import. */
+const READY_CHECKS_PER_RUN = 100;
+/** A title whose import failed this many times in a week stops being retried for a day. */
+const MAX_IMPORT_FAILURES = 3;
+const errorsKey = (movieId: string) => `kinescope:copy-errors:${movieId}`;
 /** A title that failed to copy (not just "Bunny still encoding") is skipped this long. */
 const FAILED_SKIP_SECONDS = 24 * 3600;
 const failedKey = (movieId: string) => `kinescope:copy-failed:${movieId}`;
@@ -55,8 +58,16 @@ export class KinescopeCopyScheduler {
       try {
         const video = await this.kinescope.getVideo(m.kinescopeVideoId!);
         if (video.status === 'done') await this.copies.markReady(m.kinescopeVideoId!);
-        else if (video.status === 'error' || video.status === 'aborted') {
-          this.logger.warn(`Kinescope copy ${m.kinescopeVideoId} of movie ${m.id} is ${video.status}`);
+        else if (FAILED_COPY_STATUSES.has(video.status)) {
+          // Discard it so the copy step below makes it again, unless it keeps failing
+          await this.copies.discardFailedCopy(m.id, m.kinescopeVideoId!);
+          const client = this.redis.getClient();
+          const failures = await client.incr(errorsKey(m.id)).catch(() => 1);
+          await client.expire(errorsKey(m.id), 7 * 24 * 3600).catch(() => undefined);
+          if (failures >= MAX_IMPORT_FAILURES) {
+            this.logger.warn(`Kinescope import of movie ${m.id} failed ${failures} times, skipping for 24h`);
+            await this.redis.set(failedKey(m.id), `Kinescope import ${video.status} ${failures}x`, FAILED_SKIP_SECONDS);
+          }
         }
       } catch (e) {
         this.logger.warn(`Status check of Kinescope copy ${m.kinescopeVideoId} failed: ${(e as Error).message}`);
